@@ -13,6 +13,7 @@ import {
   AlertCircle,
   Award,
 } from "lucide-react";
+import { apiFetch } from "@/lib/api";
 
 type Result = {
   id: number;
@@ -52,7 +53,7 @@ export default function StudentPerformancePage() {
     setPerformance(null);
 
     try {
-      const response = await fetch(
+      const response = await apiFetch(
         `http://localhost:8000/api/student/performance?student_name=${encodeURIComponent(studentName.trim())}`
       );
 

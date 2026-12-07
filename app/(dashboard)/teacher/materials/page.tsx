@@ -17,6 +17,7 @@ import {
   RefreshCw,
   FileCheck,
 } from "lucide-react";
+import { apiFetch } from "@/lib/api";
 
 interface Material {
   id: number;
@@ -46,12 +47,12 @@ export default function StudyMaterialsPage() {
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  // FETCH MATERIALS FROM SQLITE DATABASE
+  // FETCH MATERIALS FROM DATABASE
   async function loadMaterials() {
     setLoadingMaterials(true);
 
     try {
-      const response = await fetch(
+      const response = await apiFetch(
         "http://localhost:8000/api/materials"
       );
 
@@ -64,6 +65,7 @@ export default function StudyMaterialsPage() {
       }
 
       setMaterials(result.materials || []);
+      setError("");
     } catch (err) {
       setError(
         err instanceof Error
@@ -129,7 +131,7 @@ export default function StudyMaterialsPage() {
       const formData = new FormData();
       formData.append("file", selectedFile);
 
-      const response = await fetch(
+      const response = await apiFetch(
         "http://localhost:8000/api/materials/upload",
         {
           method: "POST",
@@ -152,9 +154,7 @@ export default function StudyMaterialsPage() {
         fileInputRef.current.value = "";
       }
 
-      // REFRESH MATERIALS LIBRARY
       await loadMaterials();
-
     } catch (err) {
       setError(
         err instanceof Error
@@ -168,7 +168,6 @@ export default function StudyMaterialsPage() {
 
   return (
     <div className="mx-auto max-w-[1400px] space-y-7 p-5 md:p-8">
-
       {/* PAGE INTRO */}
       <section>
         <div className="flex items-center gap-2 text-xs font-medium text-indigo-600">
@@ -196,7 +195,6 @@ export default function StudyMaterialsPage() {
       {/* UPLOAD SECTION */}
       <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm md:p-9">
         <div className="mx-auto flex max-w-2xl flex-col items-center text-center">
-
           <div className="mb-5 flex h-16 w-16 items-center justify-center rounded-2xl bg-indigo-50 text-indigo-600">
             <UploadCloud size={32} />
           </div>
@@ -265,6 +263,7 @@ export default function StudyMaterialsPage() {
                 onClick={() => {
                   setSelectedFile(null);
                   setError("");
+
                   if (fileInputRef.current) {
                     fileInputRef.current.value = "";
                   }
@@ -366,19 +365,22 @@ export default function StudyMaterialsPage() {
             {
               number: "01",
               title: "Extract Content",
-              description: "Extract text, chapters, and pages from study materials.",
+              description:
+                "Extract text, chapters, and pages from study materials.",
               icon: File,
             },
             {
               number: "02",
               title: "Analyze Topics",
-              description: "Identify important concepts and learning objectives.",
+              description:
+                "Identify important concepts and learning objectives.",
               icon: BookOpen,
             },
             {
               number: "03",
               title: "Generate Questions",
-              description: "Create source-grounded examination questions.",
+              description:
+                "Create source-grounded examination questions.",
               icon: Sparkles,
             },
           ].map((item) => {
@@ -411,7 +413,6 @@ export default function StudyMaterialsPage() {
 
       {/* MATERIALS LIBRARY */}
       <section className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
-
         <div className="mb-6 flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
           <div>
             <h3 className="text-lg font-bold text-slate-900">

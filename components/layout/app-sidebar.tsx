@@ -19,39 +19,24 @@ import {
   X,
 } from "lucide-react";
 
+type UserRole = "student" | "teacher" | "admin";
+
 interface AppSidebarProps {
   activePage: string;
   onNavigate: (page: string) => void;
   isOpen?: boolean;
   onClose?: () => void;
+  role: UserRole;
 }
 
-const navigation = [
-  {
-    title: "WORKSPACE",
-    items: [
-      { name: "Dashboard", icon: LayoutDashboard },
-      { name: "Study Materials", icon: Files },
-      { name: "Question Bank", icon: FileQuestion },
-      { name: "AI Exam Generator", icon: BrainCircuit },
-      { name: "Multiple Exam Sets", icon: Layers },
-      { name: "Examinations", icon: ClipboardCheck },
-      { name: "Evaluation", icon: ShieldCheck },
-      { name: "Analytics", icon: Activity },
-    ],
-  },
-  {
-    title: "STUDENT",
-    items: [
-      { name: "Student Performance", icon: ChartNoAxesCombined },
-    ],
-  },
-  {
-    title: "GENERAL",
-    items: [
-      { name: "Settings", icon: Settings },
-    ],
-  },
+const teacherItems = [
+  { name: "Study Materials", icon: Files },
+  { name: "Question Bank", icon: FileQuestion },
+  { name: "AI Exam Generator", icon: BrainCircuit },
+  { name: "Multiple Exam Sets", icon: Layers },
+  { name: "Examinations", icon: ClipboardCheck },
+  { name: "Evaluation", icon: ShieldCheck },
+  { name: "Analytics", icon: Activity },
 ];
 
 export default function AppSidebar({
@@ -59,7 +44,63 @@ export default function AppSidebar({
   onNavigate,
   isOpen = false,
   onClose,
+  role,
 }: AppSidebarProps) {
+  const navigation =
+    role === "admin"
+      ? [
+          {
+            title: "ADMIN WORKSPACE",
+            items: [
+              { name: "Dashboard", icon: LayoutDashboard },
+              ...teacherItems,
+            ],
+          },
+          {
+            title: "STUDENT",
+            items: [
+              {
+                name: "Student Performance",
+                icon: ChartNoAxesCombined,
+              },
+            ],
+          },
+          {
+            title: "GENERAL",
+            items: [{ name: "Settings", icon: Settings }],
+          },
+        ]
+      : role === "teacher"
+        ? [
+            {
+              title: "TEACHER WORKSPACE",
+              items: [
+                { name: "Dashboard", icon: LayoutDashboard },
+                ...teacherItems,
+              ],
+            },
+            {
+              title: "GENERAL",
+              items: [{ name: "Settings", icon: Settings }],
+            },
+          ]
+        : [
+            {
+              title: "STUDENT WORKSPACE",
+              items: [
+                { name: "Dashboard", icon: LayoutDashboard },
+                {
+                  name: "Student Performance",
+                  icon: ChartNoAxesCombined,
+                },
+              ],
+            },
+            {
+              title: "GENERAL",
+              items: [{ name: "Settings", icon: Settings }],
+            },
+          ];
+
   return (
     <>
       {isOpen && (
@@ -85,7 +126,6 @@ export default function AppSidebar({
               <h1 className="text-lg font-bold tracking-tight">
                 ExamGenius <span className="text-indigo-400">AI</span>
               </h1>
-
               <p className="text-[10px] tracking-[2px] text-slate-400">
                 INTELLIGENT EXAM PLATFORM
               </p>
@@ -106,7 +146,6 @@ export default function AppSidebar({
             <Sparkles size={16} />
             <span className="text-xs font-semibold">AI WORKSPACE</span>
           </div>
-
           <p className="text-xs leading-relaxed text-slate-300">
             Your intelligent examination workspace is ready.
           </p>
@@ -154,9 +193,15 @@ export default function AppSidebar({
             </div>
 
             <div>
-              <p className="text-xs font-semibold">Teacher Workspace</p>
+              <p className="text-xs font-semibold">
+                {role === "admin"
+                  ? "Administrator"
+                  : role === "teacher"
+                    ? "Teacher Workspace"
+                    : "Student Workspace"}
+              </p>
               <p className="text-[10px] text-slate-400">
-                Demo environment
+                {role.toUpperCase()} ACCOUNT
               </p>
             </div>
 

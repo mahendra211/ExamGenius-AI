@@ -2,6 +2,7 @@
 "use client";
 
 import { useState } from "react";
+import { apiFetch } from "@/lib/api";
 import {
   Sparkles,
   BrainCircuit,
@@ -195,7 +196,7 @@ export default function GenerateExamPage() {
     setQualityReport(null);
 
     try {
-      const response = await fetch(
+      const response = await apiFetch(
         "http://localhost:8000/api/ai/validate-exam",
         {
           method: "POST",
@@ -379,7 +380,7 @@ Do not include internal planning.
 `;
 
     try {
-      const response = await fetch(
+      const response = await apiFetch(
         "http://localhost:8000/api/ai/generate",
         {
           method: "POST",
@@ -440,7 +441,7 @@ Do not include internal planning.
     setSaveSuccess("");
 
     try {
-      const response = await fetch(
+      const response = await apiFetch(
         "http://localhost:8000/api/exams",
         {
           method: "POST",
@@ -518,7 +519,7 @@ Do not include internal planning.
       const parsedQuestions = parseGeneratedQuestions(generatedContent);
 
       for (const question of parsedQuestions) {
-        const response = await fetch(
+        const response = await apiFetch(
           "http://localhost:8000/api/questions",
           {
             method: "POST",

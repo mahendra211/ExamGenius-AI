@@ -3,6 +3,7 @@
 
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { useParams, useRouter } from "next/navigation";
+import { apiFetch } from "@/lib/api";
 import {
   ArrowLeft,
   BookOpen,
@@ -201,7 +202,7 @@ export default function ExaminationDetailsPage() {
         setLoading(true);
         setError("");
 
-        const response = await fetch(
+        const response = await apiFetch(
           `http://localhost:8000/api/exams/${examId}`,
           { signal: controller.signal }
         );
@@ -237,7 +238,7 @@ export default function ExaminationDetailsPage() {
     setSubmissionError("");
 
     try {
-      const response = await fetch(
+      const response = await apiFetch(
         `http://localhost:8000/api/teacher/exams/${examId}/submissions`
       );
 
@@ -272,7 +273,7 @@ export default function ExaminationDetailsPage() {
     setSubmissionMessage("");
 
     try {
-      const response = await fetch(
+      const response = await apiFetch(
         `http://localhost:8000/api/teacher/submissions/${attemptId}/evaluate`,
         {
           method: "POST",
@@ -327,7 +328,7 @@ export default function ExaminationDetailsPage() {
         );
       }
 
-      const response = await fetch(
+      const response = await apiFetch(
         `http://localhost:8000/api/teacher/submissions/${attemptId}/review`,
         {
           method: "PUT",

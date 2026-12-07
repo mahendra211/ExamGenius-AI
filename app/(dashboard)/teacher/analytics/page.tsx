@@ -1,3 +1,4 @@
+
 "use client";
 
 import { useEffect, useState } from "react";
@@ -8,6 +9,7 @@ import {
   TrendingUp,
   Loader2,
 } from "lucide-react";
+import { apiFetch } from "@/lib/api";
 
 interface PerformanceData {
   total_attempts: number;
@@ -33,7 +35,7 @@ export default function AnalyticsPage() {
   useEffect(() => {
     async function loadAnalytics() {
       try {
-        const response = await fetch(
+        const response = await apiFetch(
           "http://localhost:8000/api/student/performance?student_name=Student"
         );
 
@@ -43,8 +45,12 @@ export default function AnalyticsPage() {
 
         const result = await response.json();
         setData(result);
-      } catch {
-        setError("Could not connect to the analytics service.");
+      } catch (err) {
+        setError(
+          err instanceof Error
+            ? err.message
+            : "Could not connect to the analytics service."
+        );
       } finally {
         setLoading(false);
       }
@@ -131,7 +137,9 @@ export default function AnalyticsPage() {
           </div>
 
           <div className="rounded-xl border p-5">
-            <h2 className="mb-4 font-semibold">Recent Examination Results</h2>
+            <h2 className="mb-4 font-semibold">
+              Recent Examination Results
+            </h2>
 
             {!data?.results?.length ? (
               <p className="text-sm text-muted-foreground">

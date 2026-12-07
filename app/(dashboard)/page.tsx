@@ -15,6 +15,9 @@ import {
   FileText,
 } from "lucide-react";
 
+import InsightCard from "@/components/insight-card";
+import SplineScene from "@/components/spline-scene";
+
 const stats = [
   { label: "Study Materials", value: "12", change: "+3 this month", icon: BookOpen, color: "blue" },
   { label: "Questions Generated", value: "248", change: "+42 this month", icon: BrainCircuit, color: "violet" },
@@ -39,12 +42,13 @@ export default function Home() {
 
   return (
     <div className="mx-auto max-w-[1500px] space-y-7 p-5 md:p-8">
+
       {/* WELCOME SECTION */}
       <section className="relative overflow-hidden rounded-[24px] bg-[#171c3b] p-7 text-white shadow-xl shadow-indigo-950/5 md:p-9">
         <div className="absolute -right-16 -top-28 h-80 w-80 rounded-full bg-indigo-500/20 blur-[80px]" />
         <div className="absolute -bottom-32 right-48 h-64 w-64 rounded-full bg-blue-500/20 blur-[80px]" />
 
-        <div className="relative flex flex-col justify-between gap-8 md:flex-row md:items-center">
+        <div className="relative flex flex-col justify-between gap-6 md:flex-row md:items-center">
           <div className="max-w-xl">
             <div className="mb-4 inline-flex items-center gap-2 rounded-full border border-indigo-300/20 bg-indigo-400/10 px-3 py-1.5 text-[10px] font-semibold tracking-wide text-indigo-200">
               <Sparkles size={12} />
@@ -74,10 +78,12 @@ export default function Home() {
             </button>
           </div>
 
-          <div className="hidden h-48 w-48 shrink-0 items-center justify-center rounded-full border border-indigo-300/15 bg-indigo-400/[0.07] md:flex">
-            <div className="flex h-36 w-36 items-center justify-center rounded-full border border-indigo-300/20 bg-gradient-to-br from-indigo-400/20 to-blue-500/10 shadow-2xl shadow-indigo-500/20">
-              <BrainCircuit size={76} strokeWidth={1} className="text-indigo-200" />
-            </div>
+          {/* INTERACTIVE SPLINE 3D SCENE */}
+          <div className="h-56 w-full shrink-0 md:h-72 md:w-[360px]">
+            <SplineScene
+              scene="https://prod.spline.design/p6XxmjuJQFJVuWKh/scene.splinecode"
+              className="h-full w-full"
+            />
           </div>
         </div>
       </section>
@@ -126,6 +132,15 @@ export default function Home() {
             );
           })}
         </div>
+      </section>
+
+      {/* AI INSIGHT */}
+      <section>
+        <InsightCard
+          title="Dashboard Insight"
+          insight="Your workspace has 12 study materials and 248 generated questions in this demo overview. Organizing questions by topic and difficulty can help create better-balanced examinations."
+          suggestion="Review your question bank and identify topics that need more questions."
+        />
       </section>
 
       {/* QUICK ACTIONS */}

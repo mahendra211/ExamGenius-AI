@@ -1,7 +1,9 @@
+
 "use client";
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
+import { apiFetch } from "@/lib/api";
 import {
   BookOpen,
   Clock,
@@ -44,7 +46,7 @@ export default function ExaminationsPage() {
       setLoading(true);
       setError("");
 
-      const response = await fetch("http://localhost:8000/api/exams");
+      const response = await apiFetch("http://localhost:8000/api/exams");
 
       if (!response.ok) {
         throw new Error("Failed to fetch examinations.");
@@ -105,7 +107,7 @@ export default function ExaminationsPage() {
       setDeletingId(exam.id);
       setError("");
 
-      const response = await fetch(
+      const response = await apiFetch(
         `http://localhost:8000/api/exams/${exam.id}`,
         {
           method: "DELETE",

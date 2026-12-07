@@ -1,24 +1,27 @@
 
-from pathlib import Path
-from uuid import uuid4
+import os
 import json
 import re
+from pathlib import Path
+from uuid import uuid4
 
 import fitz
 import requests
-
 from docx import Document
-from fastapi import FastAPI, UploadFile, File, HTTPException
+from dotenv import load_dotenv
+
+from fastapi import FastAPI, UploadFile, File, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from database import initialize_database, get_connection
 from quality import validate_exam_content
 
 
-# --------------------------------------------------
+# ==================================================
 # APPLICATION CONFIGURATION
-# --------------------------------------------------
+# ==================================================
 
 app = FastAPI(
     title="ExamGenius AI API",
@@ -37,32 +40,220 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-
-# --------------------------------------------------
-# DIRECTORY CONFIGURATION
-# --------------------------------------------------
-
 BASE_DIR = Path(__file__).resolve().parent
+PROJECT_DIR = BASE_DIR.parent
 UPLOAD_DIR = BASE_DIR / "uploads"
-
 UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
 
 OLLAMA_URL = "http://localhost:11434/api/generate"
 OLLAMA_MODEL = "qwen2.5:3b"
 
+load_dotenv(PROJECT_DIR / ".env.local")
 
-# --------------------------------------------------
-# DATABASE INITIALIZATION
-# --------------------------------------------------
+SUPABASE_URL = os.getenv("NEXT_PUBLIC_SUPABASE_URL")
+SUPABASE_PUBLISHABLE_KEY = os.getenv(
+    "NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY"
+)
+
+
+# ==================================================
+# SUPABASE AUTHENTICATION
+# ==================================================
+
+def verify_supabase_user(token: str):
+    if not SUPABASE_URL or not SUPABASE_PUBLISHABLE_KEY:
+        raise HTTPException(
+            status_code=503,
+            detail="Supabase authentication is not configured.",
+        )
+
+    try:
+        response = requests.get(
+            f"{SUPABASE_URL}/auth/v1/user",
+            headers={
+                "apikey": SUPABASE_PUBLISHABLE_KEY,
+                "Authorization": f"Bearer {token}",
+            },
+            timeout=10,
+        )
+    except requests.RequestException:
+        raise HTTPException(
+            status_code=503,
+            detail="Could not verify login with Supabase.",
+        )
+
+    if response.status_code != 200:
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid or expired login session.",
+        )
+
+    user_data = response.json()
+    user_id = user_data.get("id")
+
+    try:
+        profile_response = requests.get(
+            f"{SUPABASE_URL}/rest/v1/profiles",
+            params={
+                "id": f"eq.{user_id}",
+                "select": "id,full_name,role",
+            },
+            headers={
+                "apikey": SUPABASE_PUBLISHABLE_KEY,
+                "Authorization": f"Bearer {token}",
+            },
+            timeout=10,
+        )
+    except requests.RequestException:
+        raise HTTPException(
+            status_code=503,
+            detail="Could not load user profile.",
+        )
+
+    if profile_response.status_code != 200:
+        raise HTTPException(
+            status_code=403,
+            detail="Could not verify user role.",
+        )
+
+    profiles = profile_response.json()
+
+    if not profiles:
+        raise HTTPException(
+            status_code=403,
+            detail="User profile not found.",
+        )
+
+    profile = profiles[0]
+
+    return {
+        "id": user_id,
+        "email": user_data.get("email"),
+        "full_name": profile.get("full_name", ""),
+        "role": profile.get("role", "student"),
+    }
+
+
+# ==================================================
+# AUTHENTICATION MIDDLEWARE
+# ==================================================
+
+
+@app.middleware("http")
+async def authenticate_api_requests(request: Request, call_next):
+    path = request.url.path
+
+    # Allow CORS preflight requests without authentication.
+    # CORSMiddleware will handle the OPTIONS response.
+    if request.method == "OPTIONS":
+        return await call_next(request)
+
+    # Public routes do not require authentication.
+    if path in ("/", "/api/health") or not path.startswith("/api/"):
+        return await call_next(request)
+
+    authorization = request.headers.get("Authorization", "")
+
+    if not authorization.startswith("Bearer "):
+        return JSONResponse(
+            status_code=401,
+            content={"detail": "Authentication required."},
+        )
+
+    token = authorization.split(" ", 1)[1].strip()
+
+    if not token:
+        return JSONResponse(
+            status_code=401,
+            content={"detail": "Authentication token is missing."},
+        )
+
+    try:
+        user = verify_supabase_user(token)
+
+    except HTTPException as error:
+        return JSONResponse(
+            status_code=error.status_code,
+            content={"detail": error.detail},
+        )
+
+    except Exception:
+        return JSONResponse(
+            status_code=503,
+            content={
+                "detail": "Authentication service is temporarily unavailable."
+            },
+        )
+
+    role = user.get("role", "student")
+
+    if path.startswith("/api/student/"):
+        if role not in ("student", "admin"):
+            return JSONResponse(
+                status_code=403,
+                content={"detail": "Student or admin access required."},
+            )
+
+    elif role not in ("teacher", "admin"):
+        return JSONResponse(
+            status_code=403,
+            content={"detail": "Teacher or admin access required."},
+        )
+
+    request.state.user = user
+
+    return await call_next(request)
+
+
+
+# ==================================================
+# DATABASE AND OWNERSHIP HELPERS
+# ==================================================
 
 @app.on_event("startup")
 def startup_event():
     initialize_database()
 
 
-# --------------------------------------------------
+def get_current_user(request: Request):
+    user = getattr(request.state, "user", None)
+
+    if not user or not user.get("id"):
+        raise HTTPException(
+            status_code=401,
+            detail="Authentication required.",
+        )
+
+    return user
+
+
+def get_owner_filter(user, column="owner_user_id"):
+    if user.get("role") == "admin":
+        return "", []
+
+    return f" AND {column} = ?", [user["id"]]
+
+
+def verify_record_owner(record, user, owner_column="owner_user_id"):
+    if record is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Record not found.",
+        )
+
+    if user.get("role") == "admin":
+        return
+
+    if record[owner_column] != user["id"]:
+        raise HTTPException(
+            status_code=404,
+            detail="Record not found.",
+        )
+
+
+# ==================================================
 # REQUEST MODELS
-# --------------------------------------------------
+# ==================================================
 
 class AIGenerationRequest(BaseModel):
     prompt: str = Field(min_length=1)
@@ -101,16 +292,22 @@ class QuestionCreateRequest(BaseModel):
     answer: str = ""
     explanation: str = ""
 
+
 class ExamSubmissionRequest(BaseModel):
-    student_name: str = Field(min_length=1)
     answers: dict[str, str]
 
-# --------------------------------------------------
-# HELPER: GENERATE TEXT USING OLLAMA
-# --------------------------------------------------
+
+class TeacherApprovalRequest(BaseModel):
+    action: str = Field(pattern=r"^(approve|reject)$")
+    final_marks: float | None = Field(default=None, ge=0)
+    feedback: str = ""
+
+
+# ==================================================
+# AI HELPER
+# ==================================================
 
 def generate_ai_text(prompt: str):
-
     try:
         response = requests.post(
             OLLAMA_URL,
@@ -118,9 +315,7 @@ def generate_ai_text(prompt: str):
                 "model": OLLAMA_MODEL,
                 "prompt": prompt,
                 "stream": False,
-                "options": {
-                    "temperature": 0.3,
-                },
+                "options": {"temperature": 0.3},
             },
             timeout=300,
         )
@@ -144,9 +339,9 @@ def generate_ai_text(prompt: str):
         )
 
 
-# --------------------------------------------------
+# ==================================================
 # HEALTH CHECK
-# --------------------------------------------------
+# ==================================================
 
 @app.get("/")
 def root():
@@ -165,9 +360,9 @@ def health_check():
     }
 
 
-# --------------------------------------------------
+# ==================================================
 # TEXT EXTRACTION
-# --------------------------------------------------
+# ==================================================
 
 def extract_pdf_text(file_path: Path):
     text_parts = []
@@ -193,12 +388,16 @@ def extract_docx_text(file_path: Path):
     return "\n".join(paragraphs)
 
 
-# --------------------------------------------------
-# UPLOAD STUDY MATERIAL
-# --------------------------------------------------
+# ==================================================
+# STUDY MATERIALS
+# ==================================================
 
 @app.post("/api/materials/upload")
-async def upload_material(file: UploadFile = File(...)):
+async def upload_material(
+    request: Request,
+    file: UploadFile = File(...),
+):
+    user = get_current_user(request)
 
     original_filename = file.filename or "uploaded_file"
     extension = Path(original_filename).suffix.lower()
@@ -254,9 +453,10 @@ async def upload_material(file: UploadFile = File(...)):
                     page_count,
                     extracted_characters,
                     extracted_text,
-                    status
+                    status,
+                    owner_user_id
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     original_filename,
@@ -267,6 +467,7 @@ async def upload_material(file: UploadFile = File(...)):
                     len(extracted_text),
                     extracted_text,
                     "ready",
+                    user["id"],
                 ),
             )
 
@@ -296,25 +497,22 @@ async def upload_material(file: UploadFile = File(...)):
 
     except Exception as error:
         file_path.unlink(missing_ok=True)
-
         raise HTTPException(
             status_code=500,
             detail=f"Material upload failed: {str(error)}",
         )
 
 
-# --------------------------------------------------
-# GET STUDY MATERIALS
-# --------------------------------------------------
-
 @app.get("/api/materials")
-def get_materials():
-
+def get_materials(request: Request):
+    user = get_current_user(request)
     connection = get_connection()
 
     try:
+        owner_filter, parameters = get_owner_filter(user)
+
         rows = connection.execute(
-            """
+            f"""
             SELECT
                 id,
                 original_filename,
@@ -325,8 +523,10 @@ def get_materials():
                 status,
                 uploaded_at
             FROM materials
+            WHERE 1 = 1 {owner_filter}
             ORDER BY uploaded_at DESC
-            """
+            """,
+            parameters,
         ).fetchall()
 
         return {
@@ -339,13 +539,12 @@ def get_materials():
         connection.close()
 
 
-# --------------------------------------------------
-# AI EXAM GENERATION
-# --------------------------------------------------
+# ==================================================
+# AI EXAM GENERATION AND VALIDATION
+# ==================================================
 
 @app.post("/api/ai/generate")
 def generate_exam(request: AIGenerationRequest):
-
     generated_text = generate_ai_text(request.prompt)
 
     return {
@@ -355,48 +554,33 @@ def generate_exam(request: AIGenerationRequest):
     }
 
 
-# --------------------------------------------------
-# VALIDATE EXAMINATION
-# --------------------------------------------------
-
 @app.post("/api/ai/validate-exam")
 def validate_exam(request: ExamValidationRequest):
-
-    result = validate_exam_content(
+    return validate_exam_content(
         content=request.content,
         expected_questions=request.expected_question_count,
         expected_total_marks=request.expected_total_marks,
     )
 
-    return result
 
-
-# --------------------------------------------------
-# SAVE EXAMINATION
-# --------------------------------------------------
+# ==================================================
+# EXAMINATIONS
+# ==================================================
 
 @app.post("/api/exams")
-def save_exam(request: ExamSaveRequest):
-
+def save_exam(request: ExamSaveRequest, http_request: Request):
+    user = get_current_user(http_request)
     connection = get_connection()
 
     try:
         cursor = connection.execute(
             """
             INSERT INTO exams (
-                title,
-                subject,
-                topic,
-                question_type,
-                difficulty,
-                total_marks,
-                question_count,
-                duration_minutes,
-                content,
-                quality_report,
-                status
+                title, subject, topic, question_type, difficulty,
+                total_marks, question_count, duration_minutes,
+                content, quality_report, status, owner_user_id
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 request.title,
@@ -409,9 +593,9 @@ def save_exam(request: ExamSaveRequest):
                 request.duration_minutes,
                 request.content,
                 json.dumps(request.quality_report)
-                if request.quality_report is not None
-                else None,
+                if request.quality_report is not None else None,
                 "draft",
+                user["id"],
             ),
         )
 
@@ -439,7 +623,6 @@ def save_exam(request: ExamSaveRequest):
 
     except Exception as error:
         connection.rollback()
-
         raise HTTPException(
             status_code=500,
             detail=f"Could not save examination: {str(error)}",
@@ -449,33 +632,22 @@ def save_exam(request: ExamSaveRequest):
         connection.close()
 
 
-# --------------------------------------------------
-# GET ALL EXAMINATIONS
-# --------------------------------------------------
-
 @app.get("/api/exams")
-def get_exams():
-
+def get_exams(request: Request):
+    user = get_current_user(request)
     connection = get_connection()
 
     try:
+        owner_filter, parameters = get_owner_filter(user)
+
         rows = connection.execute(
-            """
-            SELECT
-                id,
-                title,
-                subject,
-                topic,
-                question_type,
-                difficulty,
-                total_marks,
-                question_count,
-                duration_minutes,
-                status,
-                created_at
+            f"""
+            SELECT *
             FROM exams
+            WHERE 1 = 1 {owner_filter}
             ORDER BY created_at DESC
-            """
+            """,
+            parameters,
         ).fetchall()
 
         return {
@@ -488,95 +660,85 @@ def get_exams():
         connection.close()
 
 
-# --------------------------------------------------
-# GET SINGLE EXAMINATION
-# --------------------------------------------------
-
 @app.get("/api/exams/{exam_id}")
-def get_exam(exam_id: int):
-
+def get_exam(exam_id: int, request: Request):
+    user = get_current_user(request)
     connection = get_connection()
 
     try:
-        row = connection.execute(
-            """
+        owner_filter, parameters = get_owner_filter(user)
+
+        exam = connection.execute(
+            f"""
             SELECT *
             FROM exams
-            WHERE id = ?
+            WHERE id = ? {owner_filter}
             """,
-            (exam_id,),
+            [exam_id, *parameters],
         ).fetchone()
 
-        if row is None:
+        if not exam:
             raise HTTPException(
                 status_code=404,
                 detail="Examination not found.",
             )
 
-        exam = dict(row)
-
-        if exam.get("quality_report"):
-            try:
-                exam["quality_report"] = json.loads(
-                    exam["quality_report"]
-                )
-            except (json.JSONDecodeError, TypeError):
-                exam["quality_report"] = None
-        else:
-            exam["quality_report"] = None
-
         return {
             "success": True,
-            "exam": exam,
+            "exam": dict(exam),
         }
 
     finally:
         connection.close()
 
 
-# --------------------------------------------------
-# DELETE DRAFT EXAMINATION
-# --------------------------------------------------
-
 @app.delete("/api/exams/{exam_id}")
-def delete_exam(exam_id: int):
-
+def delete_exam(exam_id: int, request: Request):
+    user = get_current_user(request)
     connection = get_connection()
 
     try:
+        owner_filter, parameters = get_owner_filter(user)
+
         exam = connection.execute(
-            """
-            SELECT id, title, status
+            f"""
+            SELECT id, status
             FROM exams
-            WHERE id = ?
+            WHERE id = ? {owner_filter}
             """,
-            (exam_id,),
+            [exam_id, *parameters],
         ).fetchone()
 
-        if exam is None:
+        if not exam:
             raise HTTPException(
                 status_code=404,
                 detail="Examination not found.",
             )
 
-        if (exam["status"] or "").lower() != "draft":
+        if exam["status"] != "draft":
             raise HTTPException(
-                status_code=403,
+                status_code=400,
                 detail="Only draft examinations can be deleted.",
             )
 
         connection.execute(
-            "DELETE FROM exams WHERE id = ?",
+            "DELETE FROM exam_sets WHERE exam_id = ?",
             (exam_id,),
+        )
+
+        connection.execute(
+            f"""
+            DELETE FROM exams
+            WHERE id = ? {owner_filter}
+            """,
+            [exam_id, *parameters],
         )
 
         connection.commit()
 
         return {
             "success": True,
-            "message": "Draft examination deleted successfully.",
-            "exam_id": exam_id,
-            "title": exam["title"],
+            "message": "Examination deleted successfully.",
         }
 
     except HTTPException:
@@ -584,7 +746,6 @@ def delete_exam(exam_id: int):
 
     except Exception as error:
         connection.rollback()
-
         raise HTTPException(
             status_code=500,
             detail=f"Could not delete examination: {str(error)}",
@@ -595,34 +756,28 @@ def delete_exam(exam_id: int):
 
 
 # ==================================================
-# MULTIPLE EXAMINATION VERSION GENERATOR
+# EXAMINATION SET GENERATOR
 # ==================================================
-
-# --------------------------------------------------
-# GENERATE SET A, SET B OR SET C
-# --------------------------------------------------
-
-
-# --------------------------------------------------
-# GENERATE SET A, SET B OR SET C
-# --------------------------------------------------
 
 @app.post("/api/exams/{exam_id}/sets")
 def generate_exam_set(
     exam_id: int,
     request: ExamSetGenerationRequest,
+    http_request: Request,
 ):
-
+    user = get_current_user(http_request)
     connection = get_connection()
 
     try:
+        owner_filter, owner_parameters = get_owner_filter(user)
+
         exam = connection.execute(
-            """
+            f"""
             SELECT *
             FROM exams
-            WHERE id = ?
+            WHERE id = ? {owner_filter}
             """,
-            (exam_id,),
+            [exam_id, *owner_parameters],
         ).fetchone()
 
         if exam is None:
@@ -647,10 +802,14 @@ def generate_exam_set(
             )
 
         exam = dict(exam)
-
-        # Calculate a valid marks distribution.
         question_count = exam["question_count"]
         total_marks = exam["total_marks"]
+
+        if not question_count or question_count <= 0:
+            raise HTTPException(
+                status_code=400,
+                detail="Examination has an invalid question count.",
+            )
 
         base_marks = total_marks // question_count
         remainder = total_marks % question_count
@@ -753,7 +912,6 @@ Return only the examination paper.
 
         generated_content = generate_ai_text(prompt)
 
-        # Ensure the standard heading exists.
         if not re.search(
             r"EXAMINATION\s+QUESTION\s+PAPER",
             generated_content,
@@ -764,22 +922,16 @@ Return only the examination paper.
                 + generated_content
             )
 
-        # Validate generated examination.
         quality_report = validate_exam_content(
             content=generated_content,
             expected_questions=question_count,
             expected_total_marks=total_marks,
         )
 
-        quality_json = json.dumps(quality_report)
-
         cursor = connection.execute(
             """
             INSERT INTO exam_sets (
-                exam_id,
-                set_name,
-                content,
-                quality_report
+                exam_id, set_name, content, quality_report
             )
             VALUES (?, ?, ?, ?)
             """,
@@ -787,7 +939,7 @@ Return only the examination paper.
                 exam_id,
                 request.set_name,
                 generated_content,
-                quality_json,
+                json.dumps(quality_report),
             ),
         )
 
@@ -812,7 +964,6 @@ Return only the examination paper.
 
     except Exception as error:
         connection.rollback()
-
         raise HTTPException(
             status_code=500,
             detail=f"Could not generate examination set: {str(error)}",
@@ -822,20 +973,21 @@ Return only the examination paper.
         connection.close()
 
 
-
-# --------------------------------------------------
-# GET ALL SETS FOR AN EXAMINATION
-# --------------------------------------------------
-
 @app.get("/api/exams/{exam_id}/sets")
-def get_exam_sets(exam_id: int):
-
+def get_exam_sets(exam_id: int, request: Request):
+    user = get_current_user(request)
     connection = get_connection()
 
     try:
+        owner_filter, parameters = get_owner_filter(user)
+
         exam = connection.execute(
-            "SELECT id FROM exams WHERE id = ?",
-            (exam_id,),
+            f"""
+            SELECT id
+            FROM exams
+            WHERE id = ? {owner_filter}
+            """,
+            [exam_id, *parameters],
         ).fetchone()
 
         if exam is None:
@@ -879,16 +1031,29 @@ def get_exam_sets(exam_id: int):
         connection.close()
 
 
-# --------------------------------------------------
-# GET ONE EXAMINATION SET
-# --------------------------------------------------
-
 @app.get("/api/exams/{exam_id}/sets/{set_id}")
-def get_exam_set(exam_id: int, set_id: int):
-
+def get_exam_set(exam_id: int, set_id: int, request: Request):
+    user = get_current_user(request)
     connection = get_connection()
 
     try:
+        owner_filter, parameters = get_owner_filter(user)
+
+        exam = connection.execute(
+            f"""
+            SELECT id
+            FROM exams
+            WHERE id = ? {owner_filter}
+            """,
+            [exam_id, *parameters],
+        ).fetchone()
+
+        if exam is None:
+            raise HTTPException(
+                status_code=404,
+                detail="Examination not found.",
+            )
+
         row = connection.execute(
             """
             SELECT *
@@ -924,33 +1089,23 @@ def get_exam_set(exam_id: int, set_id: int):
 
 
 # ==================================================
-# QUESTION BANK API
+# QUESTION BANK
 # ==================================================
 
-# --------------------------------------------------
-# ADD QUESTION
-# --------------------------------------------------
-
 @app.post("/api/questions")
-def create_question(request: QuestionCreateRequest):
-
+def create_question(request: QuestionCreateRequest, http_request: Request):
+    user = get_current_user(http_request)
     connection = get_connection()
 
     try:
         cursor = connection.execute(
             """
             INSERT INTO questions (
-                question_text,
-                subject,
-                topic,
-                question_type,
-                difficulty,
-                marks,
-                answer,
-                explanation,
-                status
+                question_text, subject, topic, question_type,
+                difficulty, marks, answer, explanation,
+                status, owner_user_id
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 request.question_text.strip(),
@@ -962,6 +1117,7 @@ def create_question(request: QuestionCreateRequest):
                 request.answer,
                 request.explanation,
                 "draft",
+                user["id"],
             ),
         )
 
@@ -977,7 +1133,6 @@ def create_question(request: QuestionCreateRequest):
 
     except Exception as error:
         connection.rollback()
-
         raise HTTPException(
             status_code=500,
             detail=f"Could not add question: {str(error)}",
@@ -987,29 +1142,28 @@ def create_question(request: QuestionCreateRequest):
         connection.close()
 
 
-# --------------------------------------------------
-# GET ALL QUESTIONS
-# --------------------------------------------------
-
 @app.get("/api/questions")
 def get_questions(
+    request: Request,
     search: str = "",
     subject: str = "",
     topic: str = "",
     difficulty: str = "",
     question_type: str = "",
 ):
-
+    user = get_current_user(request)
     connection = get_connection()
 
     try:
-        query = """
+        owner_filter, parameters = get_owner_filter(user)
+
+        query = f"""
             SELECT *
             FROM questions
-            WHERE 1 = 1
+            WHERE 1 = 1 {owner_filter}
         """
 
-        parameters = []
+        parameters = list(parameters)
 
         if search.strip():
             query += """
@@ -1019,7 +1173,6 @@ def get_questions(
                     OR explanation LIKE ?
                 )
             """
-
             search_value = f"%{search.strip()}%"
             parameters.extend([
                 search_value,
@@ -1045,10 +1198,7 @@ def get_questions(
 
         query += " ORDER BY created_at DESC"
 
-        rows = connection.execute(
-            query,
-            parameters,
-        ).fetchall()
+        rows = connection.execute(query, parameters).fetchall()
 
         return {
             "success": True,
@@ -1060,23 +1210,21 @@ def get_questions(
         connection.close()
 
 
-# --------------------------------------------------
-# GET SINGLE QUESTION
-# --------------------------------------------------
-
 @app.get("/api/questions/{question_id}")
-def get_question(question_id: int):
-
+def get_question(question_id: int, request: Request):
+    user = get_current_user(request)
     connection = get_connection()
 
     try:
+        owner_filter, parameters = get_owner_filter(user)
+
         row = connection.execute(
-            """
+            f"""
             SELECT *
             FROM questions
-            WHERE id = ?
+            WHERE id = ? {owner_filter}
             """,
-            (question_id,),
+            [question_id, *parameters],
         ).fetchone()
 
         if row is None:
@@ -1094,26 +1242,25 @@ def get_question(question_id: int):
         connection.close()
 
 
-# --------------------------------------------------
-# UPDATE QUESTION
-# --------------------------------------------------
-
 @app.put("/api/questions/{question_id}")
 def update_question(
     question_id: int,
     request: QuestionCreateRequest,
+    http_request: Request,
 ):
-
+    user = get_current_user(http_request)
     connection = get_connection()
 
     try:
+        owner_filter, parameters = get_owner_filter(user)
+
         question = connection.execute(
-            """
+            f"""
             SELECT id
             FROM questions
-            WHERE id = ?
+            WHERE id = ? {owner_filter}
             """,
-            (question_id,),
+            [question_id, *parameters],
         ).fetchone()
 
         if question is None:
@@ -1123,7 +1270,7 @@ def update_question(
             )
 
         connection.execute(
-            """
+            f"""
             UPDATE questions
             SET
                 question_text = ?,
@@ -1135,9 +1282,9 @@ def update_question(
                 answer = ?,
                 explanation = ?,
                 updated_at = CURRENT_TIMESTAMP
-            WHERE id = ?
+            WHERE id = ? {owner_filter}
             """,
-            (
+            [
                 request.question_text.strip(),
                 request.subject.strip(),
                 request.topic.strip(),
@@ -1147,7 +1294,8 @@ def update_question(
                 request.answer,
                 request.explanation,
                 question_id,
-            ),
+                *parameters,
+            ],
         )
 
         connection.commit()
@@ -1163,7 +1311,6 @@ def update_question(
 
     except Exception as error:
         connection.rollback()
-
         raise HTTPException(
             status_code=500,
             detail=f"Could not update question: {str(error)}",
@@ -1173,23 +1320,21 @@ def update_question(
         connection.close()
 
 
-# --------------------------------------------------
-# DELETE QUESTION
-# --------------------------------------------------
-
 @app.delete("/api/questions/{question_id}")
-def delete_question(question_id: int):
-
+def delete_question(question_id: int, request: Request):
+    user = get_current_user(request)
     connection = get_connection()
 
     try:
+        owner_filter, parameters = get_owner_filter(user)
+
         question = connection.execute(
-            """
-            SELECT id, question_text, status
+            f"""
+            SELECT id, status
             FROM questions
-            WHERE id = ?
+            WHERE id = ? {owner_filter}
             """,
-            (question_id,),
+            [question_id, *parameters],
         ).fetchone()
 
         if question is None:
@@ -1205,11 +1350,11 @@ def delete_question(question_id: int):
             )
 
         connection.execute(
-            """
+            f"""
             DELETE FROM questions
-            WHERE id = ?
+            WHERE id = ? {owner_filter}
             """,
-            (question_id,),
+            [question_id, *parameters],
         )
 
         connection.commit()
@@ -1225,7 +1370,6 @@ def delete_question(question_id: int):
 
     except Exception as error:
         connection.rollback()
-
         raise HTTPException(
             status_code=500,
             detail=f"Could not delete question: {str(error)}",
@@ -1235,29 +1379,20 @@ def delete_question(question_id: int):
         connection.close()
 
 
-
 # ==================================================
-# STUDENT EXAMINATION API
+# STUDENT EXAMINATION
 # ==================================================
 
 @app.get("/api/student/exams/{exam_id}")
 def get_student_exam(exam_id: int):
-
     connection = get_connection()
 
     try:
         exam = connection.execute(
             """
             SELECT
-                id,
-                title,
-                subject,
-                topic,
-                total_marks,
-                question_count,
-                duration_minutes,
-                content,
-                status
+                id, title, subject, topic, total_marks,
+                question_count, duration_minutes, content, status
             FROM exams
             WHERE id = ?
             """,
@@ -1276,12 +1411,9 @@ def get_student_exam(exam_id: int):
                 detail="This examination is not published yet.",
             )
 
-        content = exam["content"]
-
-        # Remove the answer key before showing questions to students.
         content = re.split(
             r"##\s*(?:SECTION B: ANSWER KEY|ANSWER KEY)\b",
-            content,
+            exam["content"],
             maxsplit=1,
             flags=re.IGNORECASE,
         )[0]
@@ -1305,22 +1437,24 @@ def get_student_exam(exam_id: int):
 
 
 # ==================================================
-# TEACHER PUBLISH EXAMINATION API
+# PUBLISH EXAMINATION
 # ==================================================
 
 @app.put("/api/exams/{exam_id}/publish")
-def publish_exam(exam_id: int):
-
+def publish_exam(exam_id: int, request: Request):
+    user = get_current_user(request)
     connection = get_connection()
 
     try:
+        owner_filter, parameters = get_owner_filter(user)
+
         exam = connection.execute(
-            """
+            f"""
             SELECT id, title, status
             FROM exams
-            WHERE id = ?
+            WHERE id = ? {owner_filter}
             """,
-            (exam_id,),
+            [exam_id, *parameters],
         ).fetchone()
 
         if exam is None:
@@ -1336,12 +1470,12 @@ def publish_exam(exam_id: int):
             )
 
         connection.execute(
-            """
+            f"""
             UPDATE exams
             SET status = 'published'
-            WHERE id = ?
+            WHERE id = ? {owner_filter}
             """,
-            (exam_id,),
+            [exam_id, *parameters],
         )
 
         connection.commit()
@@ -1354,19 +1488,31 @@ def publish_exam(exam_id: int):
             "status": "published",
         }
 
+    except HTTPException:
+        raise
+
+    except Exception as error:
+        connection.rollback()
+        raise HTTPException(
+            status_code=500,
+            detail=f"Could not publish examination: {str(error)}",
+        )
+
     finally:
         connection.close()
 
 
 # ==================================================
-# STUDENT EXAM SUBMISSION API
+# STUDENT EXAM SUBMISSION
 # ==================================================
 
 @app.post("/api/student/exams/{exam_id}/submit")
 def submit_student_exam(
     exam_id: int,
     request: ExamSubmissionRequest,
+    http_request: Request,
 ):
+    user = get_current_user(http_request)
     connection = get_connection()
 
     try:
@@ -1391,12 +1537,14 @@ def submit_student_exam(
                 detail="This examination is not published.",
             )
 
-        student_name = request.student_name.strip()
+        student_name = (
+            user.get("full_name") or ""
+        ).strip()
 
         if not student_name:
             raise HTTPException(
                 status_code=400,
-                detail="Student name is required.",
+                detail="Your account profile must have a display name before submitting.",
             )
 
         cursor = connection.execute(
@@ -1406,9 +1554,10 @@ def submit_student_exam(
                 student_name,
                 answers_json,
                 obtained_marks,
-                teacher_status
+                teacher_status,
+                student_user_id
             )
-            VALUES (?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?)
             """,
             (
                 exam_id,
@@ -1416,6 +1565,7 @@ def submit_student_exam(
                 json.dumps(request.answers),
                 0,
                 "pending",
+                user["id"],
             ),
         )
 
@@ -1449,14 +1599,20 @@ def submit_student_exam(
 # ==================================================
 
 @app.get("/api/teacher/exams/{exam_id}/submissions")
-def get_exam_submissions(exam_id: int):
-
+def get_exam_submissions(exam_id: int, request: Request):
+    user = get_current_user(request)
     connection = get_connection()
 
     try:
+        owner_filter, parameters = get_owner_filter(user, "e.owner_user_id")
+
         exam = connection.execute(
-            "SELECT id FROM exams WHERE id = ?",
-            (exam_id,),
+            f"""
+            SELECT e.id
+            FROM exams e
+            WHERE e.id = ? {owner_filter}
+            """,
+            [exam_id, *parameters],
         ).fetchone()
 
         if exam is None:
@@ -1468,17 +1624,17 @@ def get_exam_submissions(exam_id: int):
         rows = connection.execute(
             """
             SELECT
-                id,
-                exam_id,
-                student_name,
-                answers_json,
-                obtained_marks,
-                evaluation_json,
-                teacher_status,
-                submitted_at
-            FROM exam_attempts
-            WHERE exam_id = ?
-            ORDER BY submitted_at DESC
+                ea.id,
+                ea.exam_id,
+                ea.student_name,
+                ea.answers_json,
+                ea.obtained_marks,
+                ea.evaluation_json,
+                ea.teacher_status,
+                ea.submitted_at
+            FROM exam_attempts ea
+            WHERE ea.exam_id = ?
+            ORDER BY ea.submitted_at DESC
             """,
             (exam_id,),
         ).fetchall()
@@ -1518,17 +1674,25 @@ def get_exam_submissions(exam_id: int):
 
 
 # ==================================================
-# AI-ASSISTED STUDENT ANSWER EVALUATION
+# AI-ASSISTED STUDENT EVALUATION
 # ==================================================
 
 @app.post("/api/teacher/submissions/{attempt_id}/evaluate")
-def evaluate_student_submission(attempt_id: int):
-
+def evaluate_student_submission(
+    attempt_id: int,
+    request: Request,
+):
+    user = get_current_user(request)
     connection = get_connection()
 
     try:
+        owner_filter, parameters = get_owner_filter(
+            user,
+            "e.owner_user_id",
+        )
+
         attempt = connection.execute(
-            """
+            f"""
             SELECT
                 ea.id,
                 ea.exam_id,
@@ -1540,9 +1704,9 @@ def evaluate_student_submission(attempt_id: int):
                 e.content
             FROM exam_attempts ea
             JOIN exams e ON e.id = ea.exam_id
-            WHERE ea.id = ?
+            WHERE ea.id = ? {owner_filter}
             """,
-            (attempt_id,),
+            [attempt_id, *parameters],
         ).fetchone()
 
         if attempt is None:
@@ -1601,7 +1765,6 @@ REQUIRED JSON FORMAT:
 """
 
         ai_response = generate_ai_text(prompt)
-
         match = re.search(r"\{.*\}", ai_response, re.DOTALL)
 
         if not match:
@@ -1673,38 +1836,39 @@ REQUIRED JSON FORMAT:
         connection.close()
 
 
-
 # ==================================================
 # TEACHER APPROVAL OF EXAMINATION MARKS
 # ==================================================
-
-class TeacherApprovalRequest(BaseModel):
-    action: str = Field(pattern=r"^(approve|reject)$")
-    final_marks: float | None = Field(default=None, ge=0)
-    feedback: str = ""
-
 
 @app.put("/api/teacher/submissions/{attempt_id}/review")
 def review_student_submission(
     attempt_id: int,
     request: TeacherApprovalRequest,
+    http_request: Request,
 ):
-
+    user = get_current_user(http_request)
     connection = get_connection()
 
     try:
+        owner_filter, parameters = get_owner_filter(
+            user,
+            "e.owner_user_id",
+        )
+
         attempt = connection.execute(
-            """
+            f"""
             SELECT
-                id,
-                obtained_marks,
-                evaluation_json,
-                teacher_status,
-                exam_id
-            FROM exam_attempts
-            WHERE id = ?
+                ea.id,
+                ea.obtained_marks,
+                ea.evaluation_json,
+                ea.teacher_status,
+                ea.exam_id,
+                e.total_marks
+            FROM exam_attempts ea
+            JOIN exams e ON e.id = ea.exam_id
+            WHERE ea.id = ? {owner_filter}
             """,
-            (attempt_id,),
+            [attempt_id, *parameters],
         ).fetchone()
 
         if attempt is None:
@@ -1728,11 +1892,6 @@ def review_student_submission(
                 detail="This submission has already been reviewed.",
             )
 
-        exam = connection.execute(
-            "SELECT total_marks FROM exams WHERE id = ?",
-            (attempt["exam_id"],),
-        ).fetchone()
-
         if request.action == "approve":
             final_marks = (
                 request.final_marks
@@ -1740,7 +1899,7 @@ def review_student_submission(
                 else attempt["obtained_marks"]
             )
 
-            if final_marks > exam["total_marks"]:
+            if final_marks > attempt["total_marks"]:
                 raise HTTPException(
                     status_code=400,
                     detail="Final marks cannot exceed total examination marks.",
@@ -1802,18 +1961,14 @@ def review_student_submission(
 # ==================================================
 
 @app.get("/api/student/performance")
-def get_student_performance(student_name: str):
-
+def get_student_performance(request: Request):
+    user = get_current_user(request)
     connection = get_connection()
 
     try:
-        student_name = student_name.strip()
-
-        if not student_name:
-            raise HTTPException(
-                status_code=400,
-                detail="Student name is required.",
-            )
+        student_name = (
+            user.get("full_name") or ""
+        ).strip()
 
         rows = connection.execute(
             """
@@ -1828,10 +1983,10 @@ def get_student_performance(student_name: str):
                 e.total_marks
             FROM exam_attempts ea
             JOIN exams e ON e.id = ea.exam_id
-            WHERE LOWER(ea.student_name) = LOWER(?)
+            WHERE ea.student_user_id = ?
             ORDER BY ea.submitted_at DESC
             """,
-            (student_name,),
+            (user["id"],),
         ).fetchall()
 
         submissions = [dict(row) for row in rows]
@@ -1856,8 +2011,7 @@ def get_student_performance(student_name: str):
 
         average_percentage = (
             round((total_obtained / total_possible) * 100, 2)
-            if total_possible > 0
-            else 0
+            if total_possible > 0 else 0
         )
 
         highest_marks = (

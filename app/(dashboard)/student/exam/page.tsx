@@ -12,6 +12,7 @@ import {
   Send,
   User,
 } from "lucide-react";
+import { apiFetch } from "@/lib/api";
 
 type Question = {
   number: number;
@@ -90,7 +91,7 @@ export default function StudentExamPage() {
     setAnswers({});
 
     try {
-      const response = await fetch(
+      const response = await apiFetch(
         `http://localhost:8000/api/student/exams/${examId.trim()}`
       );
 
@@ -132,7 +133,7 @@ export default function StudentExamPage() {
     setSuccess("");
 
     try {
-      const response = await fetch(
+      const response = await apiFetch(
         `http://localhost:8000/api/student/exams/${exam.id}/submit`,
         {
           method: "POST",

@@ -12,6 +12,7 @@ import {
   AlertCircle,
   Download,
 } from "lucide-react";
+import { apiFetch } from "@/lib/api";
 
 type Exam = {
   id: number;
@@ -51,7 +52,7 @@ export default function ExamSetsPage() {
 
   async function loadExams() {
     try {
-      const response = await fetch(`${API}/api/exams`);
+      const response = await apiFetch(`${API}/api/exams`);
       const data = await response.json();
 
       if (!response.ok) {
@@ -78,7 +79,7 @@ export default function ExamSetsPage() {
     setError("");
 
     try {
-      const response = await fetch(
+      const response = await apiFetch(
         `${API}/api/exams/${examId}/sets`
       );
 
@@ -90,7 +91,6 @@ export default function ExamSetsPage() {
         );
       }
 
-      // Backend returns the saved versions in data.exam_sets
       setSets(data.exam_sets || []);
     } catch (err) {
       setError(
@@ -130,7 +130,7 @@ export default function ExamSetsPage() {
     setSuccess("");
 
     try {
-      const response = await fetch(
+      const response = await apiFetch(
         `${API}/api/exams/${selectedExam}/sets`,
         {
           method: "POST",
@@ -335,9 +335,7 @@ export default function ExamSetsPage() {
                   </div>
 
                   <div>
-                    <h3 className="text-xl font-bold">
-                      {setName}
-                    </h3>
+                    <h3 className="text-xl font-bold">{setName}</h3>
 
                     <p className="text-sm text-muted-foreground">
                       {exists

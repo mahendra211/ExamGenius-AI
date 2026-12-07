@@ -1,8 +1,10 @@
+
 "use client";
 
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { ClipboardCheck, Search, Loader2 } from "lucide-react";
+import { apiFetch } from "@/lib/api";
 
 interface Exam {
   id: number;
@@ -23,7 +25,9 @@ export default function EvaluationPage() {
   useEffect(() => {
     async function loadExams() {
       try {
-        const response = await fetch("http://localhost:8000/api/exams");
+        const response = await apiFetch(
+          "http://localhost:8000/api/exams"
+        );
 
         if (!response.ok) {
           throw new Error("Failed to load examinations.");
@@ -32,7 +36,9 @@ export default function EvaluationPage() {
         const data = await response.json();
         setExams(data.exams || []);
       } catch {
-        setError("Could not connect to the backend. Please check that it is running.");
+        setError(
+          "Could not connect to the backend. Please check that it is running."
+        );
       } finally {
         setLoading(false);
       }

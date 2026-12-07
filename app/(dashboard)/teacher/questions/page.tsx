@@ -2,6 +2,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { apiFetch } from "@/lib/api";
 import {
   Plus,
   Search,
@@ -60,7 +61,7 @@ export default function QuestionBankPage() {
       const params = new URLSearchParams();
       if (search.trim()) params.set("search", search.trim());
 
-      const response = await fetch(`${API}?${params.toString()}`);
+      const response = await apiFetch(`${API}?${params.toString()}`);
       const data = await response.json();
 
       if (!response.ok) {
@@ -110,7 +111,7 @@ export default function QuestionBankPage() {
     setError("");
 
     try {
-      const response = await fetch(
+      const response = await apiFetch(
         editingId ? `${API}/${editingId}` : API,
         {
           method: editingId ? "PUT" : "POST",
@@ -149,7 +150,7 @@ export default function QuestionBankPage() {
     setError("");
 
     try {
-      const response = await fetch(`${API}/${id}`, {
+      const response = await apiFetch(`${API}/${id}`, {
         method: "DELETE",
       });
 
